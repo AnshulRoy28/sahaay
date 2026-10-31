@@ -29,17 +29,16 @@ await request("classrooms", { cookie: studentCookie, expected: 401 });
 await request(`classrooms/${second.id}`, { cookie: studentCookie, expected: 403 });
 await request(`textbooks?classroomId=${second.id}`, { cookie: studentCookie, expected: 403 });
 const topic = (await request("topics", { cookie: studentCookie, method: "POST", data: { classroomId: first.id }, expected: 201 })).data;
-const answer = (await request("qa", { cookie: studentCookie, method: "POST", data: { topicId: topic.id, question: "Who is Encyclopedia Brown?" } })).data;
-assert.ok(answer.sources.length); assert.ok(answer.sources.every(s => s.url.includes(doc.id) && s.page > 0));
-if (!config.llm) assert.equal(answer.mode, "source-preview");
+const answer = (await request("qa", { cookie: studentCookie, method: "POST", data: { topicId: topic.id, question: "Who is Encyclopedia Brown?" }, expected: config.llm ? 200 : 503 })).data;
+if (config.llm) { assert.equal(answer.mode, "ai"); assert.ok(answer.sources.length); assert.ok(answer.sources.every(s => s.url.includes(doc.id) && s.page > 0)); }
+else { assert.match(answer.error, /connect.*AI service/); }
 const source = await request(`documents/${doc.id}/file`, { cookie: studentCookie }); assert.equal(source.response.headers.get("content-type"), "application/pdf");
 assert.equal(new TextDecoder().decode((await source.response.arrayBuffer()).slice(0, 5)), "%PDF-");
 await request(`documents/${doc.id}/file`, { cookie: "", expected: 403 });
-const history = (await request(`topics/${topic.id}/messages`, { cookie: studentCookie })).data; assert.equal(history.length, 2);
+const history = (await request(`topics/${topic.id}/messages`, { cookie: studentCookie })).data; assert.equal(history.length, config.llm ? 2 : 0);
 await request(`documents/${doc.id}`, { cookie: studentCookie, method: "DELETE", expected: 401 });
 if (!config.llm) {
-  const unsupported = (await request("qa", { cookie: studentCookie, method: "POST", data: { topicId: topic.id, question: "quasar astrophysics nebula" } })).data;
-  assert.equal(unsupported.answerability, "unsupported"); assert.equal(unsupported.sources.length, 0);
+  await request("qa", { cookie: studentCookie, method: "POST", data: { topicId: topic.id, question: "quasar astrophysics nebula" }, expected: 503 });
 }
 const md = await request(`documents/${doc.id}/file?format=markdown`); assert.match(await md.response.text(), /provenance:/);
 console.log("PASS: real sample upload, duplicate protection, source retrieval, original PDF, Markdown, conversation persistence, classroom isolation, teacher authorization, and cross-origin protection.");

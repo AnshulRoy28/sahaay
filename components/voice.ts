@@ -1,76 +1,165 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
-import { api, post } from "@/lib/client";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api } from "@/lib/client";
 import type { Message } from "@/lib/types";
 
+type Capture = { id: number; released: boolean; discard: boolean; startedAt: number; stream?: MediaStream; media?: MediaRecorder };
+
 export function useVoice(classroomId: string | undefined, language: string, sarvam: boolean, onTranscript: (text: string) => void, onError: (text: string) => void) {
-  const [recording, setRecording] = useState(false), [transcribing, setTranscribing] = useState(false), [speaking, setSpeaking] = useState<string | null>(null);
-  const recorder = useRef<MediaRecorder | null>(null), stream = useRef<MediaStream | null>(null), timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const audio = useRef<HTMLAudioElement | null>(null), mounted = useRef(true), generation = useRef(0);
-  function stopSpeaking() { generation.current++; audio.current?.pause(); audio.current = null; window.speechSynthesis?.cancel(); setSpeaking(null); }
-  function stopRecording() { if (recorder.current?.state === "recording") recorder.current.stop(); if (timer.current) clearTimeout(timer.current); setRecording(false); }
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false; generation.current++;
-      if (timer.current) clearTimeout(timer.current);
-      if (recorder.current) recorder.current.onstop = null;
-      if (recorder.current?.state === "recording") recorder.current.stop();
-      stream.current?.getTracks().forEach(t => t.stop()); audio.current?.pause(); window.speechSynthesis?.cancel();
-    };
+  const [recording, setRecording] = useState(false), [starting, setStarting] = useState(false), [transcribing, setTranscribing] = useState(false);
+  const [speaking, setSpeaking] = useState<string | null>(null), [preparingSpeech, setPreparingSpeech] = useState(false);
+  const callbacks = useRef({ onTranscript, onError });
+  const capture = useRef<Capture | null>(null), captureId = useRef(0), timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sttAbort = useRef<AbortController | null>(null), ttsAbort = useRef<AbortController | null>(null);
+  const audio = useRef<HTMLAudioElement | null>(null), finishPlayback = useRef<(() => void) | null>(null), generation = useRef(0), mounted = useRef(false);
+  const playbackContext = useRef<AudioContext | null>(null), playbackSource = useRef<AudioBufferSourceNode | null>(null);
+  useEffect(() => { callbacks.current = { onTranscript, onError }; }, [onTranscript, onError]);
+
+  const stopSpeaking = useCallback(() => {
+    generation.current++; ttsAbort.current?.abort(); ttsAbort.current = null;
+    if (playbackSource.current) { try { playbackSource.current.stop(); } catch {} playbackSource.current.disconnect(); playbackSource.current = null; }
+    if (audio.current) { audio.current.pause(); audio.current.removeAttribute("src"); audio.current = null; }
+    finishPlayback.current?.(); finishPlayback.current = null;
+    window.speechSynthesis?.cancel();
+    if (mounted.current) { setSpeaking(null); setPreparingSpeech(false); }
   }, []);
-  useEffect(() => { stopSpeaking(); stopRecording(); stream.current?.getTracks().forEach(t => t.stop()); }, [classroomId]); // Stop media on classroom changes.
-  async function record() {
-    if (recording) { stopRecording(); return; }
-    if (!sarvam) { onError("Voice input will be available when Sarvam is connected. You can type your question below."); return; }
-    if (!classroomId || transcribing) return;
+  const cancelRecording = useCallback(() => {
+    captureId.current++;
+    const current = capture.current; capture.current = null;
+    if (timer.current) clearTimeout(timer.current);
+    sttAbort.current?.abort(); sttAbort.current = null;
+    if (current) {
+      current.discard = true; current.released = true;
+      if (current.media) { current.media.onstop = null; if (current.media.state === "recording") current.media.stop(); }
+      current.stream?.getTracks().forEach(track => track.stop());
+    }
+    if (mounted.current) { setRecording(false); setStarting(false); setTranscribing(false); }
+  }, []);
+  const stopRecording = useCallback(() => {
+    const current = capture.current;
+    if (!current) return;
+    // This also marks a pending getUserMedia request as released. When permission
+    // resolves, its tracks are closed instead of starting an unattended recorder.
+    current.released = true;
+    if (timer.current) clearTimeout(timer.current);
+    if (current.media?.state === "recording") {
+      if (performance.now() - current.startedAt < 250) current.discard = true;
+      current.media.stop();
+    }
+    if (mounted.current) setRecording(false);
+  }, []);
+
+  const startRecording = useCallback(async () => {
+    if (capture.current) return;
     stopSpeaking();
+    if (!sarvam) { callbacks.current.onError("My voice connection isn't ready yet. Please ask your teacher to connect it."); return; }
+    if (!classroomId) { callbacks.current.onError("Please ask your teacher to open a classroom for me first."); return; }
+    // Unlock Web Audio in the Space key gesture, before permission/network awaits.
+    // This lets a later synthesized answer play on browsers with autoplay limits.
+    if (window.AudioContext) {
+      try {
+        if (!playbackContext.current || playbackContext.current.state === "closed") playbackContext.current = new AudioContext();
+        void playbackContext.current.resume().catch(() => {});
+      } catch { /* HTML audio remains a fallback if Web Audio is unavailable. */ }
+    }
+    const current: Capture = { id: ++captureId.current, released: false, discard: false, startedAt: 0 };
+    capture.current = current; setStarting(true);
     try {
-      if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw new Error("This browser doesn't support microphone recording. Please type your question.");
-      stream.current = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mimeType = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find(t => MediaRecorder.isTypeSupported(t));
-      const media = new MediaRecorder(stream.current, mimeType ? { mimeType } : undefined);
-      recorder.current = media;
+      if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw new Error("This browser cannot record your microphone. Please ask your teacher for help.");
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true }); current.stream = stream;
+      if (!mounted.current || current.released || capture.current !== current) {
+        stream.getTracks().forEach(track => track.stop());
+        if (capture.current === current) { capture.current = null; setStarting(false); }
+        return;
+      }
+      const mimeType = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find(type => MediaRecorder.isTypeSupported(type));
+      const media = new MediaRecorder(stream, mimeType ? { mimeType } : undefined); current.media = media;
       const parts: Blob[] = [];
-      media.ondataavailable = e => { if (e.data.size) parts.push(e.data); };
+      media.ondataavailable = event => { if (event.data.size) parts.push(event.data); };
       media.onstop = async () => {
-        stream.current?.getTracks().forEach(t => t.stop());
-        if (!mounted.current) return;
-        setRecording(false); setTranscribing(true);
+        stream.getTracks().forEach(track => track.stop());
+        if (timer.current) clearTimeout(timer.current);
+        if (!mounted.current || capture.current !== current) return;
+        setRecording(false); setStarting(false);
+        const blob = new Blob(parts, { type: media.mimeType });
+        if (current.discard || !blob.size) { capture.current = null; return; }
+        setTranscribing(true);
+        const controller = new AbortController(); sttAbort.current = controller;
         const form = new FormData(); form.set("classroomId", classroomId); form.set("language", language);
-        form.set("file", new Blob(parts, { type: media.mimeType }), media.mimeType.includes("mp4") ? "question.mp4" : "question.webm");
-        try { const result = await api<{ transcript: string }>("speech/transcribe", { method: "POST", body: form }); if (mounted.current) onTranscript(result.transcript); }
-        catch (e) { if (mounted.current) onError(e instanceof Error ? e.message : "Recording could not be transcribed."); }
-        finally { if (mounted.current) setTranscribing(false); }
+        form.set("file", blob, media.mimeType.includes("mp4") ? "question.mp4" : "question.webm");
+        try {
+          const result = await api<{ transcript: string }>("speech/transcribe", { method: "POST", body: form, signal: controller.signal });
+          if (mounted.current && capture.current === current) callbacks.current.onTranscript(result.transcript);
+        } catch (error) {
+          if (mounted.current && !controller.signal.aborted && capture.current === current) callbacks.current.onError(error instanceof Error ? error.message : "I couldn't hear that. Please try again.");
+        } finally {
+          if (mounted.current && capture.current === current) { capture.current = null; setTranscribing(false); }
+        }
       };
-      media.start(); setRecording(true); timer.current = setTimeout(stopRecording, 25000);
-    } catch (error) { stream.current?.getTracks().forEach(t => t.stop()); onError(error instanceof Error ? error.message : "Microphone access wasn't available."); }
-  }
-  async function play(message: Message) {
-    if (speaking === message.id) { stopSpeaking(); return; }
-    stopSpeaking(); const current = generation.current;
+      current.startedAt = performance.now(); media.start(); setStarting(false); setRecording(true);
+      timer.current = setTimeout(stopRecording, 25000);
+    } catch (error) {
+      current.stream?.getTracks().forEach(track => track.stop());
+      if (mounted.current && capture.current === current) {
+        capture.current = null; setStarting(false); setRecording(false);
+        if (!current.released) callbacks.current.onError(error instanceof Error ? error.message : "Microphone access wasn't available.");
+      }
+    }
+  }, [classroomId, language, sarvam, stopRecording, stopSpeaking]);
+
+  const deviceSpeech = useCallback(async (text: string, languageCode: string, id: string, current: number) => {
+    if (!window.speechSynthesis) throw new Error("This device cannot play speech. Please ask your teacher for help.");
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = languageCode === "hi" ? "hi-IN" : "en-IN"; utterance.rate = .9;
+    const voice = speechSynthesis.getVoices().find(item => item.lang.startsWith(languageCode)); if (voice) utterance.voice = voice;
+    if (languageCode === "hi" && !voice) throw new Error("This device has no Hindi reading voice. Please connect Sarvam for Hindi audio.");
+    utterance.onstart = () => { if (generation.current === current && mounted.current) { setPreparingSpeech(false); setSpeaking(id); } };
+    await new Promise<void>((resolve, reject) => {
+      finishPlayback.current = resolve;
+      utterance.onend = () => resolve();
+      utterance.onerror = event => event.error === "canceled" || event.error === "interrupted" ? resolve() : reject(new Error("Speech playback was interrupted. Please try again."));
+      speechSynthesis.speak(utterance);
+    });
+  }, []);
+  const play = useCallback(async (message: Message) => {
+    stopSpeaking(); const current = generation.current; setPreparingSpeech(true);
     try {
       if (sarvam) {
-        const result = await post<{ audios: string[] }>("speech/synthesize", { messageId: message.id });
+        const controller = new AbortController(); ttsAbort.current = controller;
+        const result = await api<{ audios: string[] }>("speech/synthesize", { method: "POST", body: JSON.stringify({ messageId: message.id }), signal: controller.signal });
         for (const encoded of result.audios) {
           if (generation.current !== current || !mounted.current) return;
+          const context = playbackContext.current;
+          if (context?.state === "running") {
+            const bytes = Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
+            const buffer = await context.decodeAudioData(bytes.buffer);
+            if (generation.current !== current || !mounted.current) return;
+            const source = context.createBufferSource(); source.buffer = buffer; source.connect(context.destination); playbackSource.current = source;
+            await new Promise<void>(resolve => {
+              finishPlayback.current = resolve; source.onended = () => { source.disconnect(); resolve(); };
+              source.start(); setPreparingSpeech(false); setSpeaking(message.id);
+            });
+            continue;
+          }
           const element = new Audio(`data:audio/wav;base64,${encoded}`); audio.current = element;
-          element.onplaying = () => { if (generation.current === current) setSpeaking(message.id); };
-          await new Promise<void>((resolve, reject) => { element.onended = () => resolve(); element.onerror = () => reject(new Error("Audio could not play.")); element.play().catch(reject); });
+          element.onplaying = () => { if (generation.current === current) { setPreparingSpeech(false); setSpeaking(message.id); } };
+          await new Promise<void>((resolve, reject) => { finishPlayback.current = resolve; element.onended = () => resolve(); element.onerror = () => reject(new Error("Audio could not play. Please try again.")); element.play().catch(reject); });
         }
-      } else {
-        if (!window.speechSynthesis) throw new Error("Read-aloud isn't available in this browser.");
-        if (generation.current !== current || !mounted.current) return;
-        const utterance = new SpeechSynthesisUtterance(message.content);
-        utterance.onstart = () => { if (generation.current === current) setSpeaking(message.id); };
-        utterance.lang = message.language === "hi" ? "hi-IN" : "en-IN"; utterance.rate = .9;
-        const voices = speechSynthesis.getVoices();
-        const voice = voices.find(v => v.lang.startsWith(message.language)); if (voice) utterance.voice = voice;
-        if (message.language === "hi" && !voice) throw new Error("This device has no Hindi reading voice. Connect Sarvam for Hindi audio.");
-        await new Promise<void>((resolve, reject) => { utterance.onend = () => resolve(); utterance.onerror = e => e.error === "canceled" || e.error === "interrupted" ? resolve() : reject(new Error("Read-aloud was interrupted.")); speechSynthesis.speak(utterance); });
-      }
-    } catch (e) { if (generation.current === current) onError(e instanceof Error ? e.message : "Audio could not play."); }
+      } else { await deviceSpeech(message.content, message.language, message.id, current); }
+    } catch (error) {
+      if (mounted.current && generation.current === current) callbacks.current.onError(error instanceof Error ? error.message : "Audio could not play.");
+    } finally { if (mounted.current && generation.current === current) { finishPlayback.current = null; setSpeaking(null); setPreparingSpeech(false); } }
+  }, [sarvam, stopSpeaking, deviceSpeech]);
+  const sayFeedback = useCallback(async (text: string) => {
+    stopSpeaking(); const current = generation.current;
+    try { await deviceSpeech(text, "en", "feedback", current); } catch { /* Screen-reader status remains available when device speech is unsupported. */ }
     finally { if (mounted.current && generation.current === current) setSpeaking(null); }
-  }
-  return { recording, transcribing, speaking, record, play, stopSpeaking };
+  }, [stopSpeaking, deviceSpeech]);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; cancelRecording(); stopSpeaking(); void playbackContext.current?.close().catch(() => {}); playbackContext.current = null; };
+  }, [cancelRecording, stopSpeaking]);
+  useEffect(() => { cancelRecording(); stopSpeaking(); return () => { cancelRecording(); stopSpeaking(); }; }, [classroomId, cancelRecording, stopSpeaking]);
+  return { recording, starting, transcribing, speaking, preparingSpeech, startRecording, stopRecording, cancelRecording, stopSpeaking, play, sayFeedback };
 }

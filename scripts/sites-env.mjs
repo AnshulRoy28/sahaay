@@ -2,9 +2,11 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { configureToolEnvironment } from "./tool-environment.mjs";
+import { syncLocalEnv } from "./local-env.mjs";
 
 export const projectRoot = fileURLToPath(new URL("../", import.meta.url));
 configureToolEnvironment(projectRoot);
+await syncLocalEnv(projectRoot);
 
 process.chdir(projectRoot);
 for (const directory of [
