@@ -45,7 +45,12 @@ export async function embed(input: string[]) {
 }
 export async function transcribe(file: File, language: string) {
   if (!env.SARVAM_API_KEY) throw new AppError(503, "Voice input needs a Sarvam API key. You can still type a question.");
-  const form = new FormData(); form.set("file", file); form.set("model", env.SARVAM_STT_MODEL || "saaras:v3");
+  // MediaRecorder adds codec parameters (e.g. audio/webm;codecs=opus).
+  // Sarvam checks an exact MIME allowlist and rejects those valid browser labels.
+  // Keep the original bytes/name, but send the container's base MIME type.
+  const contentType = file.type.split(";", 1)[0].trim().toLowerCase() || "application/octet-stream";
+  const upload = new File([file], file.name, { type: contentType });
+  const form = new FormData(); form.set("file", upload); form.set("model", env.SARVAM_STT_MODEL || "saaras:v3");
   form.set("mode", "transcribe"); if (language === "hi" || language === "en") form.set("language_code", language === "hi" ? "hi-IN" : "en-IN");
   const response = await providerFetch("https://api.sarvam.ai/speech-to-text", {
     method: "POST", headers: { "api-subscription-key": env.SARVAM_API_KEY }, body: form,
