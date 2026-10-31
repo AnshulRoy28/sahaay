@@ -23,7 +23,7 @@ Copy `.env.example` to `.env` and fill in your credentials in `.env`. `npm run d
 | Setting | Purpose |
 | --- | --- |
 | `OPENROUTER_API_KEY` | Query rewriting, answers and embeddings |
-| `OPENROUTER_MODEL` | Chat model; prototype default `openrouter/auto`, pin a benchmarked model for repeatability |
+| `OPENROUTER_MODEL` | Chat model; default `google/gemini-2.5-flash` (`openrouter/auto` measured ~2.5x slower). `SARVAM_TTS_SPEAKER` picks the bulbul:v3 voice (default `priya`) |
 | `EMBEDDING_MODEL` | Default `openai/text-embedding-3-small` through OpenRouter |
 | `SARVAM_API_KEY` | Recorded-question transcription and spoken answers |
 | `FIRECRAWL_API_KEY` | OCR fallback for scanned PDFs |

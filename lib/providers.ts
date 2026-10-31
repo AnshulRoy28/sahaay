@@ -5,7 +5,7 @@ export class AppError extends Error {
 }
 export const settings = () => ({
   llm: !!env.OPENROUTER_API_KEY, speech: !!env.SARVAM_API_KEY, ocr: !!env.FIRECRAWL_API_KEY,
-  model: env.OPENROUTER_MODEL || "openrouter/auto",
+  model: env.OPENROUTER_MODEL || "google/gemini-2.5-flash", // openrouter/auto measured ~2.5x slower per call
   embeddingModel: env.EMBEDDING_MODEL || "openai/text-embedding-3-small",
 });
 async function providerFetch(url: string, init: RequestInit, label: string, timeout = 40000) {
@@ -59,11 +59,21 @@ export async function transcribe(file: File, language: string) {
   if (!body.transcript?.trim()) throw new AppError(422, "I couldn't hear a clear question. Please try again.");
   return { transcript: body.transcript, language: body.language_code?.startsWith("hi") ? "hi" : "en" };
 }
+// The first sentence alone (short = fast to synthesize, so speech starts sooner), then groups of up to ~280 chars.
+export function speechParts(text: string) {
+  const sentences = (text.match(/[^.!?।]+[.!?।]+["')]*\s*|[^.!?।]+$/g) || [text]).map(s => s.trim()).filter(Boolean);
+  return sentences.reduce<string[]>((parts, sentence) => {
+    const last = parts.length - 1;
+    if (last >= 1 && parts[last].length + sentence.length <= 280) parts[last] += " " + sentence; else parts.push(sentence);
+    return parts;
+  }, []);
+}
 export async function synthesize(text: string, language: string) {
   if (!env.SARVAM_API_KEY) throw new AppError(503, "Sarvam voice is not configured.");
   const response = await providerFetch("https://api.sarvam.ai/text-to-speech", {
     method: "POST", headers: { "api-subscription-key": env.SARVAM_API_KEY, "Content-Type": "application/json" },
-    body: JSON.stringify({ text, language_code: language === "hi" ? "hi-IN" : "en-IN", model: env.SARVAM_TTS_MODEL || "bulbul:v3", pace: .95 }),
+    body: JSON.stringify({ text, language_code: language === "hi" ? "hi-IN" : "en-IN", model: env.SARVAM_TTS_MODEL || "bulbul:v3",
+      speaker: env.SARVAM_TTS_SPEAKER || "priya", pace: 1, temperature: .7, speech_sample_rate: 24000, output_audio_codec: "mp3" }),
   }, "Speech synthesis");
   const body = await response.json() as { audios?: string[] };
   if (!body.audios?.[0]) throw new AppError(502, "Speech synthesis returned no audio.");

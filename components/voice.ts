@@ -126,8 +126,12 @@ export function useVoice(classroomId: string | undefined, language: string, sarv
     try {
       if (sarvam) {
         const controller = new AbortController(); ttsAbort.current = controller;
-        const result = await api<{ audios: string[] }>("speech/synthesize", { method: "POST", body: JSON.stringify({ messageId: message.id }), signal: controller.signal });
-        for (const encoded of result.audios) {
+        const part = (index: number) => api<{ audios: string[]; parts: number }>("speech/synthesize", { method: "POST", body: JSON.stringify({ messageId: message.id, part: index }), signal: controller.signal });
+        // Part 0 is a single short sentence: play it as soon as it lands while the remaining parts synthesize in parallel.
+        const first = await part(0);
+        const rest = Array.from({ length: first.parts - 1 }, (_, i) => part(i + 1));
+        rest.forEach(pending => pending.catch(() => {})); // a stopped or failed answer must not leave unhandled rejections
+        for (const pending of [Promise.resolve(first), ...rest]) for (const encoded of (await pending).audios) {
           if (generation.current !== current || !mounted.current) return;
           const context = playbackContext.current;
           if (context?.state === "running") {
@@ -141,7 +145,7 @@ export function useVoice(classroomId: string | undefined, language: string, sarv
             });
             continue;
           }
-          const element = new Audio(`data:audio/wav;base64,${encoded}`); audio.current = element;
+          const element = new Audio(`data:audio/mpeg;base64,${encoded}`); audio.current = element;
           element.onplaying = () => { if (generation.current === current) { setPreparingSpeech(false); setSpeaking(message.id); } };
           await new Promise<void>((resolve, reject) => { finishPlayback.current = resolve; element.onended = () => resolve(); element.onerror = () => reject(new Error("Audio could not play. Please try again.")); element.play().catch(reject); });
         }

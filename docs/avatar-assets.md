@@ -6,6 +6,10 @@ The artwork was first smoothed with the built-in imagegen tool, then actually en
 
 The imagegen edit improved line quality but returned the original 1536×1024 dimensions. The dedicated upscaler supplies the final increased dimensions. The final asset is an AI-cleaned illustration derived from the source, not a pixel-identical enlargement.
 
+## Frame strip
+
+`components/owl.tsx` no longer crops the atlas directly (fixed 150×150 windows cut off the thought bubble, lightbulb and "?" props and caught the row labels). `scripts/build-owl-frames.py` cuts the used frames out of `owl-sprites-smooth-2x.png`, strips the faint upscaler alpha haze, and lays them into `public/assets/owl-frames.png`: 19 square 480px cells, feet-aligned, owl body at 42% width so props fit on the right. Re-run it (`python scripts/build-owl-frames.py`, needs Pillow) after changing the atlas; frame order is the `BOXES` list.
+
 ## Built-in imagegen prompt
 
 Use case: precise-object-edit. Edit target: the attached existing owl mascot animation spritesheet. Primary request: upscale and clean this entire sprite atlas to 3072 x 2048, retaining the exact original 3:2 composition. Smooth the pixelated/jagged outlines into crisp, clean, softly shaded cartoon illustration suitable for displaying the owl at large classroom-screen sizes. Preserve the same cute brown owl identity, navy graduation cap and coat, round spectacles, red bow tie, tan belly, pointer, books and every existing expression/pose. CRITICAL INVARIANTS: Preserve EVERY sprite and label in its EXACT same proportional position, bounding box, size, spacing and row arrangement. Do not rearrange, add, delete, crop or merge frames. The original image is 1536x1024 and CSS sprite coordinates must continue to work after uniformly doubling both dimensions. Only increase resolution and clean pixelation, noisy outlines and stray colored specks. No character redesign. Fully transparent alpha background, not black or checkerboard; preserve transparent gaps and alpha edges around all sprites. Preserve label text and positions exactly. Output the entire complete sheet, not a single owl.

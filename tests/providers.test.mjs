@@ -27,6 +27,14 @@ test("Sarvam preserves Hindi transcription and sends the current TTS language co
   await p.synthesize("यह एक कहानी है।", "hi");
   const body = JSON.parse(calls[1].init.body); assert.equal(body.language_code, "hi-IN"); assert.equal(body.model, "bulbul:v3");
 });
+test("spoken answers start with one short sentence and keep every word in order", () => {
+  const p = provider(async () => Response.json({}));
+  const text = "Leroy is a boy. His father is the Chief of Police! " + "He solves mysteries at the dinner table. ".repeat(10) + "यह एक कहानी है। Can you guess why";
+  const parts = p.speechParts(text);
+  assert.equal(parts[0], "Leroy is a boy.");
+  assert.ok(parts.every(part => part.length <= 280));
+  assert.equal(parts.join(" ").replace(/\s+/g, " "), text.trim().replace(/\s+/g, " "));
+});
 test("Firecrawl OCR preserves supplied pages and never invents missing page numbers", async () => {
   let options;
   const p = provider(async (_url, init) => { options = JSON.parse(init.body.get("options")); return Response.json({ success: true, data: { markdown: "Readable text" } }); });

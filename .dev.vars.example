@@ -1,10 +1,11 @@
 # Copy to .dev.vars for local development. Never commit real keys.
 OPENROUTER_API_KEY=
-OPENROUTER_MODEL=openrouter/auto
+OPENROUTER_MODEL=google/gemini-2.5-flash
 EMBEDDING_MODEL=openai/text-embedding-3-small
 SARVAM_API_KEY=
 SARVAM_STT_MODEL=saaras:v3
 SARVAM_TTS_MODEL=bulbul:v3
+SARVAM_TTS_SPEAKER=priya
 FIRECRAWL_API_KEY=
 # Optional while the Site is owner-private; required before widening its audience.
 # Comma-separated teacher emails. Local mock teacher: seedy@sites.test

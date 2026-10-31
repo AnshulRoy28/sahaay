@@ -9,6 +9,7 @@ declare namespace Cloudflare {
     FIRECRAWL_API_KEY?: string;
     SARVAM_STT_MODEL?: string;
     SARVAM_TTS_MODEL?: string;
+    SARVAM_TTS_SPEAKER?: string;
     TEACHER_EMAILS?: string;
   }
 }
