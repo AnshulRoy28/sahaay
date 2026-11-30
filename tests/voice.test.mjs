@@ -22,6 +22,7 @@ function setup({ permission, response } = {}) {
   const context = createContext({ exports, require: name => {
     if (name === "react") return { useCallback: fn => fn, useRef: current => ({ current }), useEffect: fn => effects.push(fn), useState: initial => [initial, () => {}] };
     if (name === "@/lib/client") return { api: async (path, options) => { requests.push({ path, options }); return response ? response.promise : { transcript: "Who is Leroy?" }; } };
+    if (name === "@/lib/speech-level") return { setSpeechAnalyser: () => {} };
     throw new Error(name);
   }, navigator: { mediaDevices: { getUserMedia: () => permission ? permission.promise : Promise.resolve(stream) } },
   window: { MediaRecorder: Recorder, speechSynthesis: { cancel() {} } }, MediaRecorder: Recorder,

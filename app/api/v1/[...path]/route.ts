@@ -230,7 +230,7 @@ async function dispatch(request: Request, path: string[]) {
     if (part === 0) await rateLimit(`tts:${classroom.id}`, 30); // one count per answer, not per part
     const parts = speechParts(message.content.slice(0, 2500));
     if (part >= parts.length) throw new AppError(404, "Answer audio part not found.");
-    return reply({ audios: await synthesize(parts[part], message.language), parts: parts.length });
+    return reply({ audios: await synthesize(parts[part], message.language), parts: parts.length, text: parts[part] });
   }
   throw new AppError(404, "This classroom action was not found.");
 }

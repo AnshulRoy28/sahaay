@@ -73,9 +73,11 @@ export function StudentApp() {
     catch (exception) { setGate({ code: gate.code, error: message(exception) }); }
     finally { setJoining(false); }
   }
-  if (gate) return <main className="student-stage">
+  if (gate) return <main className="student-stage gate-stage">
     <form className="class-gate" onSubmit={submit}>
-      <Owl size={170} />
+      <Owl size="min(32vh, 240px)" />
+      <h1 className="gate-title">sahaay<span>✦</span></h1>
+      <p className="gate-tagline">A little help. A lot of wonder.</p>
       <label className="field-label">Class code
         <input value={gate.code} onChange={e => setGate({ code: e.target.value.toUpperCase(), error: "" })} placeholder="e.g. 4F7K2Q9B"
           autoFocus autoComplete="off" autoCapitalize="characters" spellCheck={false} maxLength={20} aria-invalid={!!gate.error} />

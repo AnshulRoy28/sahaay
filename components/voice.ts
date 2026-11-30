@@ -1,18 +1,23 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/client";
+import { setSpeechAnalyser } from "@/lib/speech-level";
 import type { Message } from "@/lib/types";
 
+/** The words being spoken right now and how long their audio lasts, for synced subtitles. */
+export type Caption = { key: number; text: string; duration: number };
 type Capture = { id: number; released: boolean; discard: boolean; startedAt: number; stream?: MediaStream; media?: MediaRecorder };
 
 export function useVoice(classroomId: string | undefined, language: string, sarvam: boolean, onTranscript: (text: string) => void, onError: (text: string) => void) {
   const [recording, setRecording] = useState(false), [starting, setStarting] = useState(false), [transcribing, setTranscribing] = useState(false);
   const [speaking, setSpeaking] = useState<string | null>(null), [preparingSpeech, setPreparingSpeech] = useState(false);
+  const [caption, setCaption] = useState<Caption | null>(null), captionKey = useRef(0);
+  const showCaption = useCallback((text: string, duration: number) => setCaption({ key: ++captionKey.current, text, duration }), []);
   const callbacks = useRef({ onTranscript, onError });
   const capture = useRef<Capture | null>(null), captureId = useRef(0), timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sttAbort = useRef<AbortController | null>(null), ttsAbort = useRef<AbortController | null>(null);
   const audio = useRef<HTMLAudioElement | null>(null), finishPlayback = useRef<(() => void) | null>(null), generation = useRef(0), mounted = useRef(false);
-  const playbackContext = useRef<AudioContext | null>(null), playbackSource = useRef<AudioBufferSourceNode | null>(null);
+  const playbackContext = useRef<AudioContext | null>(null), playbackSource = useRef<AudioBufferSourceNode | null>(null), analyser = useRef<AnalyserNode | null>(null);
   useEffect(() => { callbacks.current = { onTranscript, onError }; }, [onTranscript, onError]);
 
   const stopSpeaking = useCallback(() => {
@@ -21,7 +26,7 @@ export function useVoice(classroomId: string | undefined, language: string, sarv
     if (audio.current) { audio.current.pause(); audio.current.removeAttribute("src"); audio.current = null; }
     finishPlayback.current?.(); finishPlayback.current = null;
     window.speechSynthesis?.cancel();
-    if (mounted.current) { setSpeaking(null); setPreparingSpeech(false); }
+    if (mounted.current) { setSpeaking(null); setPreparingSpeech(false); setCaption(null); }
   }, []);
   const cancelRecording = useCallback(() => {
     captureId.current++;
@@ -29,6 +34,7 @@ export function useVoice(classroomId: string | undefined, language: string, sarv
     if (timer.current) clearTimeout(timer.current);
     sttAbort.current?.abort(); sttAbort.current = null;
     if (current) {
+      setSpeechAnalyser(null);
       current.discard = true; current.released = true;
       if (current.media) { current.media.onstop = null; if (current.media.state === "recording") current.media.stop(); }
       current.stream?.getTracks().forEach(track => track.stop());
@@ -74,9 +80,13 @@ export function useVoice(classroomId: string | undefined, language: string, sarv
       }
       const mimeType = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find(type => MediaRecorder.isTypeSupported(type));
       const media = new MediaRecorder(stream, mimeType ? { mimeType } : undefined); current.media = media;
+      // Meter the microphone (never routed to the speakers) so the stage can show the student's voice level.
+      const context = playbackContext.current;
+      if (context?.state === "running") { const meter = context.createAnalyser(); meter.fftSize = 512; context.createMediaStreamSource(stream).connect(meter); setSpeechAnalyser(meter); }
       const parts: Blob[] = [];
       media.ondataavailable = event => { if (event.data.size) parts.push(event.data); };
       media.onstop = async () => {
+        setSpeechAnalyser(null);
         stream.getTracks().forEach(track => track.stop());
         if (timer.current) clearTimeout(timer.current);
         if (!mounted.current || capture.current !== current) return;
@@ -108,6 +118,7 @@ export function useVoice(classroomId: string | undefined, language: string, sarv
   }, [classroomId, language, sarvam, stopRecording, stopSpeaking]);
 
   const deviceSpeech = useCallback(async (text: string, languageCode: string, id: string, current: number) => {
+    setSpeechAnalyser(null);
     if (!window.speechSynthesis) throw new Error("This device cannot play speech. Please ask your teacher for help.");
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = languageCode === "hi" ? "hi-IN" : "en-IN"; utterance.rate = .9;
@@ -126,34 +137,40 @@ export function useVoice(classroomId: string | undefined, language: string, sarv
     try {
       if (sarvam) {
         const controller = new AbortController(); ttsAbort.current = controller;
-        const part = (index: number) => api<{ audios: string[]; parts: number }>("speech/synthesize", { method: "POST", body: JSON.stringify({ messageId: message.id, part: index }), signal: controller.signal });
+        const part = (index: number) => api<{ audios: string[]; parts: number; text: string }>("speech/synthesize", { method: "POST", body: JSON.stringify({ messageId: message.id, part: index }), signal: controller.signal });
         // Part 0 is a single short sentence: play it as soon as it lands while the remaining parts synthesize in parallel.
         const first = await part(0);
         const rest = Array.from({ length: first.parts - 1 }, (_, i) => part(i + 1));
         rest.forEach(pending => pending.catch(() => {})); // a stopped or failed answer must not leave unhandled rejections
-        for (const pending of [Promise.resolve(first), ...rest]) for (const encoded of (await pending).audios) {
+        for (const pending of [Promise.resolve(first), ...rest]) {
+         const { audios, text } = await pending;
+         for (const encoded of audios) {
           if (generation.current !== current || !mounted.current) return;
           const context = playbackContext.current;
           if (context?.state === "running") {
             const bytes = Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
             const buffer = await context.decodeAudioData(bytes.buffer);
             if (generation.current !== current || !mounted.current) return;
-            const source = context.createBufferSource(); source.buffer = buffer; source.connect(context.destination); playbackSource.current = source;
+            if (analyser.current?.context !== context) { analyser.current = context.createAnalyser(); analyser.current.fftSize = 1024; analyser.current.connect(context.destination); }
+            setSpeechAnalyser(analyser.current);
+            const source = context.createBufferSource(); source.buffer = buffer; source.connect(analyser.current); playbackSource.current = source;
             await new Promise<void>(resolve => {
               finishPlayback.current = resolve; source.onended = () => { source.disconnect(); resolve(); };
-              source.start(); setPreparingSpeech(false); setSpeaking(message.id);
+              source.start(); setPreparingSpeech(false); setSpeaking(message.id); showCaption(text, buffer.duration);
             });
             continue;
           }
+          setSpeechAnalyser(null); // unmetered playback: the owl animates its beak on its own
           const element = new Audio(`data:audio/mpeg;base64,${encoded}`); audio.current = element;
-          element.onplaying = () => { if (generation.current === current) { setPreparingSpeech(false); setSpeaking(message.id); } };
+          element.onplaying = () => { if (generation.current === current) { setPreparingSpeech(false); setSpeaking(message.id); showCaption(text, element.duration || text.length * .065); } };
           await new Promise<void>((resolve, reject) => { finishPlayback.current = resolve; element.onended = () => resolve(); element.onerror = () => reject(new Error("Audio could not play. Please try again.")); element.play().catch(reject); });
+         }
         }
-      } else { await deviceSpeech(message.content, message.language, message.id, current); }
+      } else { showCaption(message.content, message.content.length * .07); await deviceSpeech(message.content, message.language, message.id, current); }
     } catch (error) {
       if (mounted.current && generation.current === current) callbacks.current.onError(error instanceof Error ? error.message : "Audio could not play.");
-    } finally { if (mounted.current && generation.current === current) { finishPlayback.current = null; setSpeaking(null); setPreparingSpeech(false); } }
-  }, [sarvam, stopSpeaking, deviceSpeech]);
+    } finally { if (mounted.current && generation.current === current) { finishPlayback.current = null; setSpeaking(null); setPreparingSpeech(false); setCaption(null); } }
+  }, [sarvam, stopSpeaking, deviceSpeech, showCaption]);
   const sayFeedback = useCallback(async (text: string) => {
     stopSpeaking(); const current = generation.current;
     try { await deviceSpeech(text, "en", "feedback", current); } catch { /* Screen-reader status remains available when device speech is unsupported. */ }
@@ -165,5 +182,5 @@ export function useVoice(classroomId: string | undefined, language: string, sarv
     return () => { mounted.current = false; cancelRecording(); stopSpeaking(); void playbackContext.current?.close().catch(() => {}); playbackContext.current = null; };
   }, [cancelRecording, stopSpeaking]);
   useEffect(() => { cancelRecording(); stopSpeaking(); return () => { cancelRecording(); stopSpeaking(); }; }, [classroomId, cancelRecording, stopSpeaking]);
-  return { recording, starting, transcribing, speaking, preparingSpeech, startRecording, stopRecording, cancelRecording, stopSpeaking, play, sayFeedback };
+  return { recording, starting, transcribing, speaking, preparingSpeech, caption, startRecording, stopRecording, cancelRecording, stopSpeaking, play, sayFeedback };
 }
